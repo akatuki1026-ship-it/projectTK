@@ -1,0 +1,794 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>ラビリンスオブ・マジック</title>
+
+    <script>
+        var cv, gc;
+        var mainmenu = [
+            "剣できりさく 威力:25 / MP:0 / 命中:90%", 
+            "フラッシュ 威力:5 / MP:5 / 命中:95%", 
+            "エアブラスト 威力:40 / MP:10 / 命中:80%", 
+            "カミノサバキ 威力:100 / MP:20 / 命中:70%"
+        ];
+        
+        let player = { hp: 150, maxHp: 150, mp: 200, maxMp: 200 };
+        let currentStage = 0;
+        let isSecretRoute = false;
+        let currentEnemy = {};
+        let battleLogs = [];
+        
+        let gameState = 'init';
+        let nextCallback = null;
+        let turnCount = 0; //ターン数管理
+        let lastPlayerActionType = ''; //プレイヤーが直前に使った技を記録する変数
+        let bossDamageAccumulated = 0; //真ヤミマオーへの蓄積ダメージ
+
+        const enemyDatabase = [
+            { name: "リュウセイ", maxHp: 150, attack: 30, pattern: "通常攻撃" },
+            { name: "マッドキューブ", maxHp: 105, attack: 0, pattern: "通常攻撃", isKeyTarget: true },
+            { name: "ヤミマオー", maxHp: 9999, attack: 999, pattern: "殲滅攻撃" },
+            { name: "ローブシャドウ", maxHp: 10, attack: 1, pattern: "バリア" },
+            { name: "真ヤミマオー", maxHp: 10, attack: 999, pattern: "殲滅攻撃" }
+
+        ];
+
+        function init() {
+            cv = document.getElementById("stage");
+            gc = cv.getContext("2d");
+            var st = document.getElementById("start");
+            
+            st.onload = function() {
+                gc.drawImage(st, 0, 0, 1024, 576);
+            };
+            if(st.complete) gc.drawImage(st, 0, 0, 1024, 576);
+
+            cv.addEventListener("click", handleCanvasClick);
+        }
+
+        function handleCanvasClick() {
+            if (gameState === 'init') {
+                gameState = 'loading';
+                startGame();
+            } else if (gameState === 'message') {
+                if (nextCallback) {
+                    let cb = nextCallback;
+                    nextCallback = null;
+                    cb();
+                }
+            }
+        }
+
+        function addLog(msg) {    
+            battleLogs.push(msg);
+            if(battleLogs.length > 4) { 
+                battleLogs.shift()
+            }
+        }
+
+        // カラータグ（例: <red>テキスト</red>）を解析して部分的に色を変えて描画する関数
+        // 使用例: addLog("お宝は<yellow>隠しモンスター</yellow>が持っているらしい…");
+        function drawColoredText(gc, text, x, y, defaultColor = "white") {
+            const colorAliases = {
+                yellow: "#ffff00",
+                red: "#ff5555",
+                green: "#55dd55",
+                blue: "#55aaff",
+                orange: "#ffaa33",
+                purple: "#cc88ff",
+                cyan: "#55ffff",
+                white: "#ffffff",
+                gray: "#aaaaaa",
+                grey: "#aaaaaa"
+            };
+
+            // 色タグの開始・終了を検出。タグ外の文字は通常色で描画する。
+            const tokenRegex = /<\/?([a-zA-Z]+|#[0-9a-fA-F]{3,8})>/g;
+            const colorStack = [defaultColor];
+            let currentX = x;
+            let lastIndex = 0;
+            let match;
+
+            while ((match = tokenRegex.exec(String(text))) !== null) {
+                const plainText = String(text).slice(lastIndex, match.index);
+                if (plainText) {
+                    gc.fillStyle = colorStack[colorStack.length - 1];
+                    gc.fillText(plainText, currentX, y);
+                    currentX += gc.measureText(plainText).width;
+                }
+
+                const token = match[0];
+                const tagName = match[1].toLowerCase();
+                if (token.startsWith("</")) {
+                    if (colorStack.length > 1) colorStack.pop();
+                } else {
+                    // CSS色名または #hex を受け付ける。未知のタグは文字として残す。
+                    const color = colorAliases[tagName] || (tagName.startsWith("#") ? tagName : tagName);
+                    if (CSS.supports("color", color)) {
+                        colorStack.push(color);
+                    } else {
+                        gc.fillStyle = colorStack[colorStack.length - 1];
+                        gc.fillText(token, currentX, y);
+                        currentX += gc.measureText(token).width;
+                    }
+                }
+                lastIndex = tokenRegex.lastIndex;
+            }
+
+            const remainingText = String(text).slice(lastIndex);
+            if (remainingText) {
+                gc.fillStyle = colorStack[colorStack.length - 1];
+                gc.fillText(remainingText, currentX, y);
+            }
+            gc.fillStyle = defaultColor;
+        }
+
+        function startGame() {
+            player = { hp: 150, maxHp: 150, mp: 200, maxMp: 200 };
+            currentStage = 0;
+            isSecretRoute = false;
+            battleLogs = [];
+            talk();
+        }
+
+        function talk(){
+            turnCount = 0; //戦闘ごとにターン初期化
+
+            if( currentStage === 0 && turnCount === 0) {
+                    addLog("宝を求めてダンジョンに入り、かなり奥まで進んだ。");
+                    addLog("モンスターからみんなを救うためにあの宝が必要なんだ！必ず手に入れなくては。");
+                    addLog("ここは「絶対にクリアできないダンジョン」らしいが、きっとクリアの方法はあるはずだ");
+                    addLog("モンスターの気配はあと<yellow>4つ</yellow>……いや3つだ。油断せずに進もう。（クリックして進む）");
+            }
+            talkpaint();
+            
+            gameState = 'message';
+            nextCallback = loadStage;
+            stmusic.play();
+            stmusic.volume = 0.2;
+        }
+
+function loadStage() {
+            turnCount = 0; //戦闘ごとにターン初期化
+            currentEnemy = { ...enemyDatabase[currentStage] };
+            currentEnemy.hp = currentEnemy.maxHp;
+
+            stmusic.pause();
+            stmusic.currentTime = 0;
+
+            addLog(`「${currentEnemy.name}」が現れた！`);
+
+            if (currentStage === 4 && isSecretRoute) {
+                // 裏ルートボス（真ヤミマオー）
+                currentEnemy.name = "真ヤミマオー";
+                currentEnemy.maxHp = 999; // 最大HPを9999に設定
+                currentEnemy.hp = 999;
+                currentEnemy.attack = 0;
+                bossDamageAccumulated = 0; // 蓄積ダメージリセット
+                addLog("ヤミマオーを守るバリアはない！しかし油断はできない。");
+                addLog("ヤミマオーは急いで呪文をとなえている……");
+                addLog("<yellow>3ターン後に壊滅的攻撃が来る！</yellow>");
+                addLog("ダメージを与えて攻撃を阻止しろ！");
+
+                lastmusic.play();
+                lastmusic.loop = true;
+                lastmusic.volume = 0.2;
+                
+            } else if (currentStage === 2 && !isSecretRoute) {
+                // 通常ルートボス（ヤミマオー）
+                if(turnCount === 0) {
+                    addLog("ヤミマオーが現れた！");
+                    addLog("<yellow>ダンジョンのボスの登場だ！</yellow>");
+                    addLog("相手はバリアを展開している！相手の防御が999上がった！");
+                    addLog("相手は力を溜めている！相手の攻撃が999上がった！");
+                }
+                lastmusic.play();
+                lastmusic.loop = true;
+                lastmusic.volume = 0.2;
+                power.play();
+                
+            } else if (currentStage === 1) {
+                //マッドキューブ
+                if(turnCount === 0) {
+                    addLog("マッドキューブは<yellow>魔法を反射する</yellow>警戒しよう。");
+                    addLog("");
+                    addLog("");
+                }
+                btmusic.play();
+                btmusic.loop = true;
+                btmusic.volume = 0.2;
+                kyumira.play();
+                
+            } else if (currentStage === 3 && isSecretRoute) {
+                //ローブシャドウ
+                if(turnCount === 0) {
+                    addLog("ローブシャドウはバリアを展開しようとしている！");
+                    addLog("<yellow>守られる前に倒してしまおう</yellow>");
+                    addLog("");
+                }
+                btmusic.play();
+                btmusic.loop = true;
+                btmusic.volume = 0.2;
+                kyumira.play();
+                
+            }
+            
+            else {
+                // その他の通常モンスター
+                addLog("");
+                addLog("");
+                addLog("");
+                btmusic.play();
+                btmusic.loop = true;
+                btmusic.volume = 0.2;
+            }
+
+            gameState = 'message';
+            nextCallback = enterPlayerTurn;
+            mainmenupaint();
+        }
+
+        function enterPlayerTurn() {
+
+
+            turnCount++; //ターン数を1増やす
+            gameState = 'action';
+            mainmenupaint();
+        }
+
+        function mainmenupaint() {
+            // 背景クリア
+            gc.fillStyle = "burlywood";
+            var bt = document.getElementById("btroom");
+            var bt2 = document.getElementById("btroom2");
+            if(bt && bt.complete) {gc.drawImage(bt, 0, 0, 1024, 576)}
+                else if(currentStage === 2 && bt2 && bt2.complete) {gc.drawImage(bt2, 0, 0, 1024, 576)} //なぜか実行できず
+
+            // 敵画像の描画 
+            var imgId = "enemy" + (currentStage + 1);
+            var img = document.getElementById(imgId);
+            if(img && img.complete) gc.drawImage(img, 372, 60, 280, 280);
+
+            // 左側メニュー枠
+            gc.fillStyle = "black";
+            gc.fillRect(0, 340, 450, 236); 
+
+            // あなたのステータス描画 (技選択肢の上)
+            gc.fillStyle = "dimgray";
+            gc.fillRect(10, 350, 250, 36);
+            gc.fillStyle = "white";
+            gc.font = "18px sans-serif";
+            gc.fillText(`あなた HP: ${player.hp} / MP: ${player.mp}`, 20, 375);
+            
+            if (gameState === 'action') {
+                gc.fillStyle = "white";
+                gc.font = "18px sans-serif";
+                for (var i=0; i < 4; i++) {
+                    var ypos = 425 + i * 40;
+                    gc.fillText(mainmenu[i], 50, ypos);
+                }
+                setupButtons(true);
+            } else {
+                setupButtons(false);
+            }
+
+
+            // 右側メッセージ枠
+            gc.fillStyle = "black";
+            gc.fillRect(450, 340, 584, 236); 
+            gc.fillStyle = "white";
+            gc.font = "20px sans-serif";
+
+            //左右メッセージ境界線
+            gc.fillStyle = "white";
+            gc.fillRect(440, 340, 5, 400);
+            
+            // ログの描画
+            for(var i=0; i < battleLogs.length; i++) {
+                drawColoredText(gc, battleLogs[i], 460, 390 + i * 35, "white");
+            }
+
+
+        
+            // 敵ステータス描画 (画面右上)
+            gc.fillStyle = "rgba(0, 0, 0, 0.7)";
+            gc.fillRect(30, 100, 300, 50);
+            gc.fillStyle = "white";
+            gc.font = "24px sans-serif";
+            gc.fillText(`${currentEnemy.name} | HP: ${currentEnemy.hp}`, 40, 130);
+
+            //敵HPバー
+            let enemyHpBarWidth = 300 * (currentEnemy.hp / currentEnemy.maxHp);     // 敵HPバーの幅を計算。300pxを最大値として、現在のHPに応じて幅を変化させる
+            gc.fillStyle = "black";
+            gc.fillRect(30, 70, 300, 20);
+            gc.fillStyle = "red";
+            gc.fillRect(30, 70, enemyHpBarWidth, 20);
+        }
+
+        function talkpaint() {
+            // 背景描画
+            gc.fillStyle = "burlywood";
+            var bt = document.getElementById("btroom");
+            var bt2 = document.getElementById("btroom2");
+            if(bt && bt.complete) {
+                gc.drawImage(bt, 0, 0, 1024, 576);
+            } else if(currentStage === 2) {
+                gc.drawImage(bt2, 0, 0, 1024, 576);
+            }
+
+            // 左メニュー非表示に伴い、ボタン画像も隠す
+            setupButtons(false);
+
+            // 右側メッセージ枠
+            gc.fillStyle = "black";
+            gc.fillRect(0, 340, 1024, 236); 
+            gc.fillStyle = "white";
+            gc.font = "20px sans-serif";
+            
+            // ログの描画
+            for(var i=0; i < battleLogs.length; i++) {
+                drawColoredText(gc, battleLogs[i], 20, 390 + i * 35, "white");
+            }
+
+            // クリック待ちのサイン
+
+        }
+
+        function setupButtons(show) {
+            let btns = ['mainmenu_b', 'mainmenu_h', 'mainmenu_m', 'mainmenu_s'];
+            btns.forEach((id, index) => {
+                let btn = document.getElementById(id);
+                if (show) {
+                    btn.style.display = "";
+                    btn.style.position = "absolute";
+                    btn.style.left = "15px";
+                    btn.style.top = (407 + index * 40) + "px";
+                    btn.style.width = "420px";  
+                    btn.style.height = "23px";
+                    btn.style.cursor = "pointer";
+                } else {
+                    btn.style.display = "none";
+                }
+            });
+        }
+
+        function playerAction(type) {
+            lastPlayerActionType = type; //プレイヤーが選んだ技の種類を保存
+            let damage = 0;
+            let actionName = "";
+
+            // 技(type)ごとに「外れる確率(guardProb)」を設定する
+            let guardProb = 0;
+            switch (type) {
+                case 'attack': guardProb = 0.05; break; // 5%で外れる
+                case 'magic2': guardProb = 0.10; break; // 10%で外れる
+                case 'magic3': guardProb = 0.20; break; // 20%で外れる
+                case 'magic':  guardProb = 0.30; break; // 30%で外れる
+                default: guardProb = 0;
+            }
+
+            let enemyGuard = (Math.random() <= guardProb);
+
+            if (type === 'attack') {
+                if (player.mp < 5) { addLog("MPが不足している！"); mainmenupaint(); return; }
+                player.mp -= 5;
+                damage = 5;
+                actionName = "フラッシュ";
+                if(enemyGuard){
+                    kaihi.play();
+                } else {
+                attack1.play();
+                }
+            } else if (type === 'magic2') {
+                damage = 25;
+                actionName = "剣できりさく";
+                if(enemyGuard){
+                    kaihi.play();
+                } else {
+                attack2.play();
+                }
+            } else if (type === 'magic3') {
+                if (player.mp < 10) { addLog("MPが不足している！"); mainmenupaint(); return; }
+                player.mp -= 10;
+                damage = 40;
+                actionName = "エアブラスト";
+
+                if(enemyGuard){
+                    kaihi.play();
+                } else {
+                attack3.play();
+                }
+            } else if (type === 'magic') {
+                if (player.mp < 20) { addLog("MPが不足している！"); mainmenupaint(); return; }
+                player.mp -= 20;
+                damage = 100;
+                actionName = "カミノサバキ";
+
+                if(enemyGuard){
+                    kaihi.play();
+                } else {
+                attack4.play();
+                }
+            }
+
+            gameState = 'message';
+            setupButtons(false); 
+
+            if (!enemyGuard) {
+                // ★通常ヤミマオー（結界あり）の場合の判定
+                if (currentEnemy.name === "ヤミマオー") {
+                    addLog(`あなたの${actionName}！ しかしバリアに防がれた！`);
+                    nextCallback = enemyTurn;
+                } else {
+                    // 通常モンスターおよび真ヤミマオーのダメージ処理
+                    currentEnemy.hp -= damage;
+                    addLog(`あなたの${actionName}！ 敵に${damage}のダメージ！`);
+
+                    // ★真ヤミマオーのギミック判定
+                    if (currentEnemy.name === "真ヤミマオー") {
+                        bossDamageAccumulated += damage;
+                        
+                        if (bossDamageAccumulated >= 100) {
+                            currentEnemy.hp -= 330;
+                            addLog("受けたダメージが100を超えて溜めた魔力が爆発！");
+                            addLog("真ヤミマオーは330の大ダメージを受けた！");
+                            death.play();
+                            
+                            // 蓄積ダメージとターンカウントをリセット
+                            bossDamageAccumulated = 0;
+                            turnCount = 0;
+                        }
+                    } 
+                    
+                    if (currentEnemy.hp <= 0) {
+                        currentEnemy.hp = 0;
+                        nextCallback = function() { enemyDefeated(type); };
+                    } else {
+                        nextCallback = enemyTurn;
+                    }
+                }
+            } else {
+                addLog(`あなたの${actionName}！ しかしうまく当たらなかった！`);
+                nextCallback = enemyTurn;
+            }
+
+
+
+            mainmenupaint();
+        }
+
+function enemyDefeated(finishingMoveType) {
+            addLog(`「${currentEnemy.name}」を倒した。`);
+
+            // 隠し条件達成時 (マッドキューブをフラッシュ(attack)で倒した時)
+            if (currentEnemy.isKeyTarget && finishingMoveType === 'attack') {
+                isSecretRoute = true;
+                gameState = 'message';
+                nextCallback = hideway; // 次のクリックでhidewayを実行
+                mainmenupaint(); // ★画面を更新してクリック待ちにする
+                
+                // BGMの停止とクリア音の再生
+                btmusic.pause();
+                btmusic.currentTime = 0;
+                clear.play();
+                return;
+            }
+
+            if (currentStage === 3) {
+                gameState = 'message';
+                nextCallback = hideway; // 次のクリックでhidewayを実行
+                mainmenupaint(); // ★画面を更新してクリック待ちにする
+                
+                // BGMの停止とクリア音の再生
+                btmusic.pause();
+                btmusic.currentTime = 0;
+                clear.play();
+                return;
+            }
+
+            // ボス撃破時
+            if (currentStage === 4) {
+                if (isSecretRoute) {
+                    addLog("すべてのモンスターを倒した！先へ進もう！");
+                } else {
+                    addLog("SYSTEM ERROR: 勝てるはずのないボスを倒してしまった…");
+                }
+                gameState = 'message';
+                nextCallback = win;
+                mainmenupaint();
+                lastmusic.pause(); lastmusic.currentTime = 0;
+                bossclear.play();
+                return;
+            }
+
+            // 通常モンスター撃破時
+            gameState = 'message';
+            nextCallback = function() {
+                currentStage++;
+                
+                player.hp = Math.min(player.maxHp, player.hp + 50);
+                addLog("HPが50回復した。先へ進もう。");
+                gameState = 'message';
+                nextCallback = loadStage;
+                mainmenupaint();
+                recovery.play();
+            };
+            mainmenupaint();
+            btmusic.pause();
+            btmusic.currentTime = 0;
+            clear.play();
+        }
+
+function enemyTurn() {
+            let madDamage = 0;
+            if(lastPlayerActionType === 'attack'){madDamage = 10
+            }else if(lastPlayerActionType === 'magic2'){madDamage = 50
+            }else if(lastPlayerActionType === 'magic3'){madDamage = 80
+            }else if(lastPlayerActionType === 'magic') {madDamage = 200
+            }           
+
+
+            // 通常ルートのボス（ヤミマオー）の特殊行動
+            if (currentStage === 2 && !isSecretRoute) {
+                if (turnCount === 1) {
+                    addLog("ヤミマオーは恐ろしいエネルギーを溜めている…！");
+                    gameState = 'message';
+                    nextCallback = enterPlayerTurn;
+                    mainmenupaint();
+                    return; 
+                } else if (turnCount >= 2) {
+                    player.hp = 0; // 即死
+                    addLog("ヤミマオーのダークブレイク！999のダメージを受けた！");
+                    gameState = 'message';
+                    nextCallback = lose;
+                    mainmenupaint();
+                    gc.fillStyle = "rgb(255 0 0 / 50%)";
+                    gc.fillRect(0, 0, 1024, 576);
+                    death.play();
+                    return;
+                }
+            } else {
+                // ダメージ計算用変数
+                let enemyDamage = currentEnemy.attack;
+
+                // 1. リュウセイ：ターン経過でダメージ5上昇
+                if (currentEnemy.name === "リュウセイ") {
+                    enemyDamage = currentEnemy.attack + (turnCount - 1) * 10;
+                    addLog(`リュウセイはドラゴバースト！ ${enemyDamage}のダメージを受けた！`);
+                    damage.play();
+
+                // 2. マッドキューブ：剣できりさく(magic2)以外で反射攻撃
+                } else if (currentEnemy.name === "マッドキューブ") {
+                    if (lastPlayerActionType === 'magic2') {
+                        enemyDamage = 0;
+                        addLog("マッドキューブのマホリフレクト！しかし攻撃に失敗した！");
+                        kyubu.play();
+                    } else  {
+                        enemyDamage = madDamage;
+                        addLog("魔法により、マッドキューブはさらに強く光り輝く！");
+                        addLog(`マッドキューブのマホリフレクト！${madDamage}のダメージを受けた！`);
+                        madattack.play();
+                    }
+
+                // 3. ローブシャドウ：攻撃せず自力でHP10回復
+                } else if (currentEnemy.name === "ローブシャドウ") {
+                    enemyDamage = 0;
+                    currentEnemy.hp = Math.min(currentEnemy.maxHp, currentEnemy.hp + 10);
+                    addLog("ローブシャドウは回復魔法でHPを10回復した！");
+                    recovery.play();
+
+                // 4. 真ヤミマオー：3ターン毎に瀕死攻撃
+                } else if (currentEnemy.name === "真ヤミマオー") {
+                    if (turnCount >= 3) {
+                        enemyDamage = 100;
+                        addLog("真ヤミマオーのダークブレイク！ 痛恨の一撃！");
+                        death.play();
+                        turnCount = 0; // チャージカウントリセット
+                    } else {
+                        enemyDamage = 0;
+                        addLog(`真ヤミマオーは呪文を唱え続けている……！（チャージ: ${turnCount}/3）`);
+                    }
+
+                // 5. 通常モンスターの攻撃
+                } else {
+                    addLog(`敵の攻撃！ ${enemyDamage}のダメージを受けた！`);
+                    damage.play();
+                }
+
+                // ダメージ処理（真ヤミマオーの瀕死攻撃以外）
+                player.hp -= enemyDamage;
+                
+                // 敗北判定
+                if (player.hp <= 0) {
+                    player.hp = 0;
+                    gameState = 'message';
+                    nextCallback = lose;
+                    mainmenupaint();
+                    gc.fillStyle = "rgb(255 0 0 / 50%)";
+                    gc.fillRect(0, 0, 1024, 576);
+                    return;
+                }
+            }
+
+            gameState = 'message';
+            nextCallback = enterPlayerTurn;
+            mainmenupaint();
+
+            // ダメージを受けた場合のみダメージSE再生
+            if (enemyDamage > 0) {
+                damage.play();
+            }
+        }
+
+// 隠しルート発見時のイベント
+        function hideway() {
+            // ここに到達した時点では currentStage は 1 (マッドキューブ) のまま
+            if (currentStage === 1 && isSecretRoute) {
+                addLog("敵をフラッシュで倒したとき、光のおかげでまわりが見えた。");
+                addLog("よく見ると、<yellow>隠し通路</yellow>があることに気づいた。");
+                addLog("この先からモンスターの気配もする。とにかく進んでみよう……");
+                addLog("（クリックで先に進む）");
+                
+                // 次のステージを隠しルート(3: ローブシャドウ)に設定
+                currentStage = 3;
+                
+                // 回復処理もここで行う
+                player.hp = Math.min(player.maxHp, player.hp + 50);
+                
+            } else if (currentStage === 3 && isSecretRoute) {
+                addLog("どうやらヤツは、ボスを守るバリアを作っていたモンスターのようだ。");
+                addLog("バリアがなくなった今、ボスを倒すことができるはずだ……！");
+                addLog("（クリックで先に進む）");
+                addLog("");
+                
+                // 次のステージを隠しルート(3: ローブシャドウ)に設定
+                currentStage = 4;
+                
+                // 回復処理もここで行う
+                player.hp = Math.min(player.maxHp, player.hp + 50);
+                
+            } else {
+                addLog("バグおきてます。いぇーい");
+            }
+
+            gameState = 'message';
+            nextCallback = function() {
+                // 回復メッセージを出して loadStage へ
+                addLog("HPが50回復した。先へ進もう。");
+                gameState = 'message';
+                nextCallback = loadStage;
+                talkpaint(); 
+                recovery.play();
+            };
+
+            talkpaint();
+        }
+
+        function win() {
+            // BGMの停止
+            btmusic.pause(); btmusic.currentTime = 0;
+            lastmusic.pause(); lastmusic.currentTime = 0;
+            winmusic.play();
+            winmusic.volume = 0.4;
+
+             if (currentStage === 4 && isSecretRoute) {
+                addLog("倒したモンスターが何かを落とした。宝石のようだ");
+                addLog("それもただの宝石ではなく、自ら光を放っている。");
+                addLog("なるほど、これは良いお宝だ。宝石を抱え、輝きを堪能しながらダンジョンをあとにした");
+                addLog("（クリックでタイトルに戻る）");
+            } else {
+                addLog("ボスを倒していないのにこのメッセージが表示されているなら、バグです。");
+            }
+
+
+            gameState = 'message';
+            nextCallback = initTitle; // 次のクリックでタイトルへ復帰
+
+            talkpaint();
+            var img = document.getElementById("treasure");
+            if (img && img.complete) {
+                gc.drawImage(img, 340, 140, 200, 200);
+            }
+            
+        }
+
+        // 敗北画面を表示する関数
+        function lose() {
+            // BGMの停止
+            btmusic.pause(); btmusic.currentTime = 0;
+            lastmusic.pause(); lastmusic.currentTime = 0;
+            lomusic.play();
+            lomusic.volume = 0.2;
+            if (currentStage === 2 && !isSecretRoute) {
+                addLog("負けてしまった…あいつは強すぎる。");
+                addLog("やはり隠しモンスターを見逃していたようだ。");
+                addLog("<yellow>マッドキューブの近く</yellow>をもっとよく探してみよう。あそこは<yellow>暗くてよく見えなかったし</yellow>");
+                addLog("（クリックでタイトルに戻る）");
+            } else {
+                addLog("負けてしまった……急いで脱出魔法で逃げだした。");
+                addLog("(クリックでタイトルに戻る)");
+                addLog("");
+                addLog("");
+            }
+
+            gameState = 'message';
+            nextCallback = initTitle; // 次のクリックでタイトルへ復帰
+
+            talkpaint();
+            gc.fillStyle = "black";
+            gc.fillRect(0, 0, 1024, 340);
+            var img = document.getElementById("room4");
+            if (img && img.complete) {
+                gc.drawImage(img, 212, 0, 600, 340);
+            }
+            
+        }
+
+        // タイトル画面（初期状態）に戻す関数
+        function initTitle() {
+            lomusic.pause(); lomusic.currentTime = 0;
+            winmusic.pause(); winmusic.currentTime = 0;
+            gameState = 'init';
+            battleLogs = [];
+            turnCount = 0;
+            currentStage = 0;
+
+            // タイトル画像を描画
+            var st = document.getElementById("start");
+            if (st && st.complete) {
+                gc.drawImage(st, 0, 0, 1024, 576);
+            }
+        }
+    </script>
+    <style>
+        body { margin: 0; padding: 0; background-color: #222; }
+        canvas { display: block; }
+    </style>
+</head>
+<body onload="init()">
+    <canvas id="stage" width="1024" height="576"></canvas>
+    
+    <img id="start" src="img/start.jpg" style="display:none" />
+    <img id="btroom" src="img/btroom.jpg" style="display:none" />
+    <img id="btroom2" src="img/btroom2.jpg" style="display:none" />
+    <img id="enemy1" src="img/enemy1.png" style="display:none" />
+    <img id="enemy2" src="img/enemy2.png" style="display:none" />
+    <img id="enemy3" src="img/enemy3.png" style="display:none" />
+    <img id="enemy4" src="img/enemy4.png" style="display:none" />
+    <img id="enemy5" src="img/enemy5.png" style="display:none" />
+    <img id="room4" src="img/room4.png" style="display:none" />
+    <img id="treasure" src="img/treasure.png" style="display:none" />
+    
+    <audio id="stmusic" src="audio/stmusic.mp3"></audio>
+    <audio id="btmusic" src="audio/btmusic.mp3"></audio>
+    <audio id="lastmusic" src="audio/lastmusic.mp3"></audio>
+    <audio id="winmusic" src="audio/winmusic.mp3"></audio>
+    <audio id="lomusic" src="audio/lomusic.mp3"></audio>
+    <audio id="clear" src="audio/clear.mp3"></audio>
+    <audio id="recovery" src="audio/recovery.mp3"></audio>
+    <audio id="power" src="audio/power.mp3"></audio>
+    <audio id="bossclear" src="audio/bossclear.mp3"></audio>
+    
+
+    <audio id="attack1" src="audio/attack1.mp3"></audio>
+    <audio id="attack2" src="audio/attack2.mp3"></audio>
+    <audio id="attack3" src="audio/attack3.mp3"></audio>
+    <audio id="attack4" src="audio/attack4.mp3"></audio>
+    <audio id="damage" src="audio/damage.mp3"></audio>
+    <audio id="finish" src="audio/finish.mp3"></audio>
+    <audio id="kaihi" src="audio/kaihi.mp3"></audio>
+    <audio id="death" src="audio/death.mp3"></audio>
+    <audio id="kyubu" src="audio/kyubu.mp3"></audio>
+    <audio id="kyumira" src="audio/kyumira.mp3"></audio>
+    <audio id="madattack" src="audio/madattack.mp3"></audio>   
+
+
+    <img id="mainmenu_b" src="img/btnmenu1.png" style="display:none" onclick="playerAction('magic2')" /> 
+    <img id="mainmenu_h" src="img/btnmenu2.png" style="display:none" onclick="playerAction('attack')" /> 
+    <img id="mainmenu_m" src="img/btnmenu3.png" style="display:none" onclick="playerAction('magic3')" /> 
+    <img id="mainmenu_s" src="img/btnmenu4.png" style="display:none" onclick="playerAction('magic')" /> 
+    
+    <img id="btncover" src="img/btncover.png" style="display:none"/> 	
+</body>
+</html>
